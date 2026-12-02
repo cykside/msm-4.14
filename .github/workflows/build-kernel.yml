@@ -35,7 +35,9 @@ jobs:
       - name: Build
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bash build.sh
+        run: |
+          bash build.sh --lto
+          bash build.sh --lto --su
 
       - name: Upload artifacts
         uses: actions/upload-artifact@main
