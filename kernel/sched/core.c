@@ -8139,6 +8139,10 @@ cpu_cgroup_css_alloc(struct cgroup_subsys_state *parent_css)
 	return &tg->css;
 }
 
+#ifdef CONFIG_UCLAMP_ASSIST
+static void uclamp_assist_set(struct cgroup_subsys_state *css);
+#endif
+
 /* Expose task group only after completing cgroup initialization */
 static int cpu_cgroup_css_online(struct cgroup_subsys_state *css)
 {
@@ -8155,6 +8159,10 @@ static int cpu_cgroup_css_online(struct cgroup_subsys_state *css)
 	cpu_util_update_eff(css);
 	rcu_read_unlock();
 	mutex_unlock(&uclamp_mutex);
+#endif
+
+#ifdef CONFIG_UCLAMP_ASSIST
+	uclamp_assist_set(css);
 #endif
 
 	return 0;
@@ -8448,6 +8456,81 @@ static u64 cpu_uclamp_boost_read_u64(struct cgroup_subsys_state *css,
 
 	return (u64) tg->boosted;
 }
+
+#ifdef CONFIG_UCLAMP_ASSIST
+struct uclamp_assist_target {
+	const char *name;
+	unsigned int min_pct;
+	unsigned int max_pct;
+	bool latency_sensitive;
+	bool boosted;
+};
+
+/*
+ * Seed well-known Android CPU groups with conservative native UClamp values.
+ * This only runs when a group is brought online; later userspace writes remain
+ * authoritative and use the regular cpu.uclamp interface.
+ */
+static void uclamp_assist_set(struct cgroup_subsys_state *css)
+{
+	static const struct uclamp_assist_target targets[] = {
+		{ "audio-app",           0, 100, true,  false },
+		{ "background",          0,  50, false, false },
+		{ "camera-daemon",      10, 100, true,  true  },
+		{ "dex2oat",             0,  60, false, false },
+		{ "foreground",          0, 100, true,  false },
+		{ "foreground_window",   0, 100, true,  false },
+		{ "nnapi-hal",           0, 100, true,  false },
+		{ "restricted",          0,  50, false, false },
+		{ "rt",                  0, 100, true,  false },
+		{ "system-background",   0,  50, false, false },
+		{ "top-app",            10, 100, true,  true  },
+	};
+	struct task_group *tg;
+	char name[NAME_MAX + 1];
+	unsigned int min_util, max_util;
+	int i;
+
+	if (!css || !css->parent || !css->cgroup)
+		return;
+
+	cgroup_name(css->cgroup, name, sizeof(name));
+	for (i = 0; i < ARRAY_SIZE(targets); i++) {
+		const struct uclamp_assist_target *target = &targets[i];
+
+		if (strcmp(name, target->name))
+			continue;
+
+		min_util = DIV_ROUND_CLOSEST(target->min_pct *
+					     SCHED_CAPACITY_SCALE, 100);
+		max_util = DIV_ROUND_CLOSEST(target->max_pct *
+					     SCHED_CAPACITY_SCALE, 100);
+
+		static_branch_enable(&sched_uclamp_used);
+		mutex_lock(&uclamp_mutex);
+		rcu_read_lock();
+
+		tg = css_tg(css);
+		uclamp_se_set(&tg->uclamp_req[UCLAMP_MIN], min_util, false);
+		uclamp_se_set(&tg->uclamp_req[UCLAMP_MAX], max_util, false);
+		tg->uclamp_pct[UCLAMP_MIN] =
+			target->min_pct * POW10(UCLAMP_PERCENT_SHIFT);
+		tg->uclamp_pct[UCLAMP_MAX] =
+			target->max_pct * POW10(UCLAMP_PERCENT_SHIFT);
+		tg->latency_sensitive = target->latency_sensitive;
+		tg->boosted = target->boosted;
+		cpu_util_update_eff(css);
+
+		rcu_read_unlock();
+		mutex_unlock(&uclamp_mutex);
+
+		pr_info("uclamp_assist: %s min=%u%% max=%u%% latency_sensitive=%u boosted=%u\n",
+			target->name, target->min_pct, target->max_pct,
+			target->latency_sensitive, target->boosted);
+		return;
+	}
+}
+#endif /* CONFIG_UCLAMP_ASSIST */
 
 #endif /* CONFIG_UCLAMP_TASK_GROUP */
 

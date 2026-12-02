@@ -972,6 +972,20 @@ config UCLAMP_TASK_GROUP
 
 	  If in doubt, say N.
 
+config UCLAMP_ASSIST
+	bool "Android UClamp configuration helper"
+	depends on ANDROID
+	depends on UCLAMP_TASK_GROUP
+	default n
+	help
+	  Initialize native UClamp values for well-known Android CPU cgroups
+	  when they are brought online. These defaults improve task placement
+	  and frequency selection on systems whose userspace does not configure
+	  UClamp, while remaining overridable through the normal cpu.uclamp
+	  cgroup interface.
+
+	  If in doubt, say N.
+
 config CGROUP_PIDS
 	bool "PIDs controller"
 	help
