@@ -7,52 +7,68 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TZ: Asia/Jakarta
+  KBUILD_BUILD_USER: nobody
+  KBUILD_BUILD_HOST: android-build
+
 jobs:
   build:
+    name: Build ${{ matrix.variant }}
     runs-on: ubuntu-latest
-    env:
-      TZ: Asia/Jakarta
-      KBUILD_BUILD_USER: nobody
-      KBUILD_BUILD_HOST: android-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            args: --lto
+          - variant: kernelsu
+            args: --lto --su
 
     steps:
       - name: Checkout
-        uses: actions/checkout@main
-
-      - name: Configure git
-        run: |
-          git config --global user.name "cykside"
-          git config --global user.email "cunyukside@gmail.com"
-
-      - name: Setup commit-msg hook
-        run: |
-          mkdir -p ~/.git/hooks
-          git config --global core.hooksPath ~/.git/hooks
-          curl -fsSL https://gist.githubusercontent.com/UtsavBalar1231/c48cb6993ff45b077d41c13622fc27ba/raw/66f7da7f128a9511df81d624f23f87fc294b59b6/commit-msg \
-            -o ~/.git/hooks/commit-msg
-          chmod +x ~/.git/hooks/commit-msg
+        uses: actions/checkout@v4
 
       - name: Build
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          bash build.sh --lto
-          bash build.sh --lto --su
+        run: bash build.sh ${{ matrix.args }}
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@main
+      - name: Upload ${{ matrix.variant }} artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: kernel-zips
+          name: kernel-${{ matrix.variant }}
           path: "*.zip"
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: kernel-*
+          path: artifacts
+          merge-multiple: true
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="$(date '+%Y%m%d')-${GITHUB_RUN_NUMBER}"
-          DATE=$(date '+%H:%M %d/%m/%Y')
-          COMMIT="https://github.com/${GITHUB_REPOSITORY}/commit/$(git rev-parse HEAD)"
-          gh release create "$TAG" *.zip \
+          DATE="$(date '+%H:%M %d/%m/%Y')"
+          COMMIT="https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
+          gh release create "$TAG" artifacts/*.zip \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "$TAG" \
