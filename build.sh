@@ -15,7 +15,22 @@ GCC64_DIR="$WD/tc/gcc-arm64"
 GCC32_DIR="$WD/tc/gcc-arm"
 GCC_RELEASES_API="https://api.github.com/repos/mvaisakh/gcc-build/releases/latest"
 GCC_DOWNLOAD_URL="https://github.com/mvaisakh/gcc-build/releases/download"
-GCC_TAG="$(curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} "$GCC_RELEASES_API" 2>/dev/null | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)"
+CLANG17_DIR="$WD/tc/aosp-clang17"
+CLANG17_URL="https://github.com/halogenOS/android_prebuilts_clang_host_linux-x86_clang-r487747c"
+CLANG17_BRANCH="XOS-13.0"
+SANDBOX_CLANG17="false"
+
+for arg in "$@"; do
+	if [[ $arg == --sandbox-clang17 ]]; then
+		SANDBOX_CLANG17="true"
+		break
+	fi
+done
+
+GCC_TAG=""
+if [[ $SANDBOX_CLANG17 == "false" ]]; then
+	GCC_TAG="$(curl -fsSL ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} "$GCC_RELEASES_API" 2>/dev/null | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)"
+fi
 
 AK3_DIR="$WD/AnyKernel3"
 AK3_URL="https://github.com/rd-stuffs/AnyKernel3"
@@ -25,7 +40,7 @@ if git rev-parse --is-inside-work-tree &>/dev/null; then
 	ZIPNAME="${ZIPNAME::-4}-${SHA:0:8}.zip"
 fi
 
-if [ -d "$GCC64_DIR" ] && [ -d "$GCC32_DIR" ]; then
+if [[ $SANDBOX_CLANG17 == "false" ]] && [ -d "$GCC64_DIR" ] && [ -d "$GCC32_DIR" ]; then
 	if [ -n "$GCC_TAG" ]; then
 		GCC_INSTALLED_TAG=""
 		if [ -f "$GCC64_DIR/.eva_tag" ]; then
@@ -42,7 +57,7 @@ if [ -d "$GCC64_DIR" ] && [ -d "$GCC32_DIR" ]; then
 	fi
 fi
 
-if [ ! -d "$GCC64_DIR" ] || [ ! -d "$GCC32_DIR" ]; then
+if [[ $SANDBOX_CLANG17 == "false" ]] && { [ ! -d "$GCC64_DIR" ] || [ ! -d "$GCC32_DIR" ]; }; then
 	if [ -z "$GCC_TAG" ]; then
 		printf "No internet connection and toolchain is missing, aborting.\n"
 		exit 1
@@ -69,25 +84,57 @@ if [ ! -d "$AK3_DIR" ]; then
 	git clone --depth=1 -b FSociety "$AK3_URL" "$AK3_DIR"
 fi
 
-KBUILD_COMPILER_STRING="$("$GCC64_DIR/bin/aarch64-elf-gcc" --version | head -n1)"
-PATH="$GCC64_DIR/bin:$GCC32_DIR/bin:$PATH"
+if [[ $SANDBOX_CLANG17 == "true" ]]; then
+	if [ ! -x "$CLANG17_DIR/bin/clang" ]; then
+		printf "Installing AOSP Clang 17 for the local sandbox...\n"
+		rm -rf "$CLANG17_DIR"
+		git clone --depth=1 -b "$CLANG17_BRANCH" "$CLANG17_URL" "$CLANG17_DIR"
+	fi
+
+	KBUILD_COMPILER_STRING="$("$CLANG17_DIR/bin/clang" --version | head -n1)"
+	if [[ $KBUILD_COMPILER_STRING != *"clang version 17."* ]]; then
+		printf "Expected AOSP Clang 17, found: %s\n" "$KBUILD_COMPILER_STRING"
+		exit 1
+	fi
+	PATH="$WD/tools/sandbox:$CLANG17_DIR/bin:$PATH"
+
+	MAKE=(
+		make
+		CC="clang"
+		LD="ld.lld"
+		AR="llvm-ar"
+		AS="clang"
+		NM="llvm-nm"
+		OBJDUMP="llvm-objdump"
+		OBJCOPY="llvm-objcopy"
+		READELF="llvm-readelf"
+		STRIP="llvm-strip"
+		LLVM=1
+		LLVM_IAS=1
+		CRYPTO_CFLAGS="-I/usr/local/include/node"
+		CRYPTO_LIBS="/lib/x86_64-linux-gnu/libcrypto.so.3"
+	)
+else
+	KBUILD_COMPILER_STRING="$("$GCC64_DIR/bin/aarch64-elf-gcc" --version | head -n1)"
+	PATH="$GCC64_DIR/bin:$GCC32_DIR/bin:$PATH"
+
+	MAKE=(
+		make
+		CROSS_COMPILE="aarch64-elf-"
+		CROSS_COMPILE_COMPAT="arm-eabi-"
+		LD="$GCC64_DIR/bin/aarch64-elf-ld"
+		AR="aarch64-elf-gcc-ar"
+		AS="aarch64-elf-as"
+		NM="aarch64-elf-nm"
+		OBJDUMP="aarch64-elf-objdump"
+		OBJCOPY="aarch64-elf-objcopy"
+		CC="aarch64-elf-gcc"
+		LLVM=0
+		LLVM_IAS=0
+	)
+fi
 
 export KBUILD_COMPILER_STRING PATH
-
-MAKE=(
-	make
-	CROSS_COMPILE="aarch64-elf-"
-	CROSS_COMPILE_COMPAT="arm-eabi-"
-	LD="$GCC64_DIR/bin/aarch64-elf-ld"
-	AR="aarch64-elf-gcc-ar"
-	AS="aarch64-elf-as"
-	NM="aarch64-elf-nm"
-	OBJDUMP="aarch64-elf-objdump"
-	OBJCOPY="aarch64-elf-objcopy"
-	CC="aarch64-elf-gcc"
-	LLVM=0
-	LLVM_IAS=0
-)
 
 if [[ ${1:-} == -r || ${1:-} == --regen ]]; then
 	"${MAKE[@]}" vendor/surya-stock_defconfig savedefconfig
@@ -125,6 +172,9 @@ for arg in "$@"; do
 		;;
 	-i | --images-only)
 		IMAGES_ONLY="true"
+		;;
+	--sandbox-clang17)
+		# Toolchain selection is handled before dependency setup.
 		;;
 	*)
 		printf "Unknown argument: %s\n" "$arg"
