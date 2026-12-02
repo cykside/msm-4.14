@@ -20,20 +20,6 @@
 
 #define SUGOV_KTHREAD_PRIORITY	50
 
-/*
- * This MSM tree does not have CONFIG_UCLAMP_TASK. Provide the helper used
- * by the Linux 6.1 schedutil iowait path as a no-op, matching the
- * !CONFIG_UCLAMP_TASK stub in newer kernels.
- */
-#ifndef CONFIG_UCLAMP_TASK
-static inline unsigned long uclamp_rq_util_with(struct rq *rq,
-					unsigned long util,
-					struct task_struct *p)
-{
-	return util;
-}
-#endif /* !CONFIG_UCLAMP_TASK */
-
 /* IOWAIT_BOOST_MIN is 1/8 of SCHED_CAPACITY_SCALE (Linux 6.1). */
 #define IOWAIT_BOOST_MIN	(SCHED_CAPACITY_SCALE / 8)
 
@@ -314,6 +300,9 @@ static void sugov_get_util(unsigned long *util, unsigned long *max, int cpu,
 		rt = (rt * max_cap) >> SCHED_CAPACITY_SHIFT;
 		*util = min(apply_dvfs_headroom(*util, cpu) + rt, max_cap);
 	}
+
+	/* Apply the effective runqueue clamp to the final frequency signal. */
+	*util = uclamp_util_with(rq, *util, NULL);
 }
 
 /**
@@ -438,7 +427,7 @@ static void sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time)
 	 * into the same scale so we can compare.
 	 */
 	boost = (sg_cpu->iowait_boost * sg_cpu->max) >> SCHED_CAPACITY_SHIFT;
-	boost = uclamp_rq_util_with(cpu_rq(sg_cpu->cpu), boost, NULL);
+	boost = uclamp_util_with(cpu_rq(sg_cpu->cpu), boost, NULL);
 	if (sg_cpu->util < boost)
 		sg_cpu->util = boost;
 }
