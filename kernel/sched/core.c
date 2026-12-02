@@ -8491,10 +8491,13 @@ static void uclamp_assist_set(struct cgroup_subsys_state *css)
 	unsigned int min_util, max_util;
 	int i;
 
-	if (!css || !css->parent || !css->cgroup)
+	/* Android's well-known CPU groups are direct children of root. */
+	if (!css || css->parent != &root_task_group.css || !css->cgroup)
 		return;
 
-	cgroup_name(css->cgroup, name, sizeof(name));
+	if (cgroup_name(css->cgroup, name, sizeof(name)) < 0)
+		return;
+
 	for (i = 0; i < ARRAY_SIZE(targets); i++) {
 		const struct uclamp_assist_target *target = &targets[i];
 
