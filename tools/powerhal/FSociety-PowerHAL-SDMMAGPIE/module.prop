@@ -1,0 +1,6 @@
+id=fsociety_powerhal_sdmmagpie
+name=FSociety PowerHAL SDMMAGPIE
+version=1.0
+versionCode=1
+author=cykside
+summary=Moderates MIUI/Qualcomm launch and animation CPU floors for Surya (SoC 365)
