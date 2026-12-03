@@ -219,6 +219,15 @@ static int perf_adjust_notify(struct notifier_block *nb, unsigned long val,
 						policy->min, policy->max);
 	pr_debug("msm_perf: CPU%u seting min:max %u:%u kHz\n", cpu, min, max);
 
+	/*
+	 * A performance floor must not relax an existing upper limit.  In
+	 * particular, cpufreq_verify_within_limits() raises policy->max when
+	 * its minimum argument is above the current maximum.  That lets a
+	 * userspace perf lock undo a thermal cap, which is the opposite of the
+	 * expected constraint ordering.  Preserve the current ceiling and
+	 * clamp only the requested floor against it.
+	 */
+	min = min(min, policy->max);
 	cpufreq_verify_within_limits(policy, min, max);
 
 	pr_debug("msm_perf: CPU%u policy after: %u:%u kHz\n", cpu,
