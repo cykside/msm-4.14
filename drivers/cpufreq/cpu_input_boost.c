@@ -46,16 +46,28 @@ static struct boost_drv boost_drv_g __read_mostly = {
 	.boost_waitq = __WAIT_QUEUE_HEAD_INITIALIZER(boost_drv_g.boost_waitq)
 };
 
+static unsigned int get_normal_min_freq(struct cpufreq_policy *policy)
+{
+	unsigned int freq;
+
+	if (cpumask_test_cpu(policy->cpu, cpu_lp_mask))
+		freq = CONFIG_MIN_FREQ_LP;
+	else
+		freq = CONFIG_MIN_FREQ_PERF;
+
+	return clamp(freq, policy->cpuinfo.min_freq, policy->max);
+}
+
 static unsigned int get_input_boost_freq(struct cpufreq_policy *policy)
 {
 	unsigned int freq;
 
 	if (cpumask_test_cpu(policy->cpu, cpu_lp_mask))
-		freq = max(CONFIG_INPUT_BOOST_FREQ_LP, CONFIG_MIN_FREQ_LP);
+		freq = CONFIG_INPUT_BOOST_FREQ_LP;
 	else
-		freq = max(CONFIG_INPUT_BOOST_FREQ_PERF, CONFIG_MIN_FREQ_PERF);
+		freq = CONFIG_INPUT_BOOST_FREQ_PERF;
 
-	return min(freq, policy->max);
+	return clamp(freq, get_normal_min_freq(policy), policy->max);
 }
 
 static void update_online_cpu_policy(void)
@@ -228,10 +240,8 @@ static int cpu_notifier_cb(struct notifier_block *nb, unsigned long action,
 	 */
 	if (test_bit(INPUT_BOOST, &b->state))
 		policy->min = max(policy->min, get_input_boost_freq(policy));
-	else if (cpumask_test_cpu(policy->cpu, cpu_lp_mask))
-		policy->min = CONFIG_MIN_FREQ_LP;
 	else
-		policy->min = CONFIG_MIN_FREQ_PERF;
+		policy->min = get_normal_min_freq(policy);
 
 	return NOTIFY_OK;
 }

@@ -53,7 +53,7 @@ set_group "nnapi-hal" "0" "100" "1" "0"
 set_group "restricted" "0" "50" "0" "0"
 set_group "rt" "0" "100" "1" "0"
 set_group "system-background" "0" "50" "0" "0"
-set_group "top-app" "10" "100" "1" "1"
+set_group "top-app" "0" "100" "0" "0"
 
 if command -v log >/dev/null 2>&1; then
     log -t FSociety-FKM "UCLAMP Balanced profile applied"

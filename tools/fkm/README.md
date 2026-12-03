@@ -17,7 +17,8 @@ sedangkan UCLAMP Assist menggunakan berkas cpu-cgroup.
 ## Profil
 
 - `FSociety-Uclamp-Balanced.sh` — profil yang direkomendasikan dan sama dengan
-  default UCLAMP Assist kernel.
+  default UCLAMP Assist kernel. `top-app` tidak dipaksa boosted/prefer-idle;
+  scheduler tetap dapat memakai core cepat berdasarkan beban nyata.
 - `FSociety-Uclamp-Performance.sh` — menaikkan minimum foreground/top-app dan
   melonggarkan batas background; konsumsi daya dan suhu dapat meningkat.
 - `FSociety-Uclamp-Battery.sh` — membatasi maksimum foreground/background;
@@ -34,7 +35,7 @@ Nilai `min` dan `max` adalah persentase kapasitas CPU. Kolom `latency` dan
 
 | Group | Balanced min/max | Performance min/max | Battery min/max |
 |---|---:|---:|---:|
-| top-app | 10/100 | 20/100 | 0/85 |
+| top-app | 0/100 | 20/100 | 0/85 |
 | foreground | 0/100 | 10/100 | 0/80 |
 | foreground_window | 0/100 | 10/100 | 0/80 |
 | camera-daemon | 10/100 | 20/100 | 0/85 |

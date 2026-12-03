@@ -8484,7 +8484,15 @@ static void uclamp_assist_set(struct cgroup_subsys_state *css)
 		{ "restricted",          0,  50, false, false },
 		{ "rt",                  0, 100, true,  false },
 		{ "system-background",   0,  50, false, false },
-		{ "top-app",            10, 100, true,  true  },
+		/*
+		 * Do not classify every top-app task as boosted/prefer-idle.
+		 * Games commonly keep many runnable threads in this cgroup; forcing
+		 * all of them through the boosted placement path biases the whole
+		 * workload away from the efficient cluster and wakes more CPUs.
+		 * Actual demand, per-task clamps and userspace hints can still select
+		 * the performance CPUs when required.
+		 */
+		{ "top-app",             0, 100, false, false },
 	};
 	struct task_group *tg;
 	char name[NAME_MAX + 1];
