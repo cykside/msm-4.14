@@ -227,7 +227,17 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 
 	freq = arch_scale_freq_invariant() ? policy->cpuinfo.max_freq : policy->cur;
 
-	util = map_util_perf(util);
+	/*
+	 * MSM's frequency-invariant path already adds its nonlinear DVFS
+	 * headroom to the utilization signal in sugov_get_util().  Applying
+	 * the generic 25% performance margin as well would stack two margins
+	 * and keep busy policies at their maximum frequency unnecessarily.
+	 *
+	 * Retain the generic margin for the non-invariant fallback, matching
+	 * the legacy current-frequency approximation used by this tree.
+	 */
+	if (!arch_scale_freq_invariant())
+		util = map_util_perf(util);
 	freq = map_util_freq(util, freq, max);
 
 	if (freq == sg_policy->cached_raw_freq && !sg_policy->need_freq_update)
