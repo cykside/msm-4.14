@@ -152,6 +152,8 @@ static void input_unboost_worker(struct work_struct *work)
 					   typeof(*b), input_unboost);
 
 	clear_bit(INPUT_BOOST, &b->state);
+	/* Apply the lower floor even if the boost thread misses the transition. */
+	update_online_cpu_policy();
 	wake_up(&b->boost_waitq);
 }
 
@@ -161,6 +163,8 @@ static void max_unboost_worker(struct work_struct *work)
 					   typeof(*b), max_unboost);
 
 	clear_bit(MAX_BOOST, &b->state);
+	/* Apply the lower floor even if the boost thread misses the transition. */
+	update_online_cpu_policy();
 	wake_up(&b->boost_waitq);
 }
 
