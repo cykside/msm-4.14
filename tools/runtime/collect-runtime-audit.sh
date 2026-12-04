@@ -2,7 +2,7 @@
 # Synchronized runtime collector for Surya/SDMMAGPIE kernel, perf and thermal audits.
 # Run as root: sh collect-runtime-audit.sh [duration_seconds]
 
-DURATION="${1:-600}"
+DURATION="${1:-900}"
 case "$DURATION" in
     ''|*[!0-9]*) echo "Duration must be an integer number of seconds" >&2; exit 2 ;;
 esac
@@ -19,7 +19,7 @@ fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BASE="/sdcard/Download"
 [ -d "$BASE" ] || BASE="/data/local/tmp"
-OUT="$BASE/FSociety-Audit-$STAMP"
+OUT="$BASE/FSociety-System-Audit-$STAMP"
 mkdir -p "$OUT" || exit 1
 
 P0=/sys/devices/system/cpu/cpufreq/policy0
@@ -69,16 +69,18 @@ cleanup() {
 trap cleanup HUP INT TERM EXIT
 
 cat > "$OUT/README.txt" <<EOF
-FSociety synchronized kernel runtime audit
+FSociety comprehensive synchronized system/kernel audit
 Start: $(date)
 Duration requested: $DURATION seconds
+Scope: kernel, scheduler, cpufreq, devfreq, thermal, power, memory, I/O, IRQ, suspend and Android services
 Device: $(getprop ro.product.device 2>/dev/null)
 Build: $(getprop ro.build.fingerprint 2>/dev/null)
 Kernel: $(uname -a)
 
 telemetry.csv is sampled four times per second. It records both cpufreq policy
 limits and the raw msm_performance request, so a request above a thermal ceiling
-can be distinguished from an effective policy floor.
+can be distinguished from an effective policy floor. No game or application is
+required; use the device normally during the capture.
 EOF
 
 # Static state before the workload.
@@ -94,20 +96,66 @@ find /sys/class/thermal -maxdepth 2 -type f \( -name type -o -name temp -o -name
     -print -exec cat {} \; > "$OUT/thermal-sysfs-start.txt" 2>&1
 find /sys/devices/system/cpu/cpufreq -maxdepth 2 -type f \
     -print -exec cat {} \; > "$OUT/cpufreq-sysfs-start.txt" 2>&1
-find "$GPU" -maxdepth 3 -type f 2>/dev/null \
-    -print -exec cat {} \; > "$OUT/kgsl-sysfs-start.txt" 2>&1
+{
+    for node in "$GPU/gpuclk" "$GPU/gpubusy" "$GPU/max_gpuclk" \
+        "$GPU/min_pwrlevel" "$GPU/max_pwrlevel" "$GPU/num_pwrlevels" \
+        "$DEVFREQ/cur_freq" "$DEVFREQ/min_freq" "$DEVFREQ/max_freq" \
+        "$DEVFREQ/governor" "$DEVFREQ/available_frequencies" \
+        "$DEVFREQ/trans_stat"; do
+        [ -r "$node" ] || continue
+        echo "$node"
+        cat "$node"
+    done
+} > "$OUT/kgsl-sysfs-start.txt" 2>&1
 find /dev/cpuctl -maxdepth 3 -type f 2>/dev/null \
     -print -exec cat {} \; > "$OUT/cpuctl-start.txt" 2>&1
 ps -A -o USER,PID,PPID,NAME,ARGS > "$OUT/processes-start.txt" 2>&1 || ps -A > "$OUT/processes-start.txt" 2>&1
 cp /vendor/etc/perf/perfboostsconfig.xml "$OUT/perfboostsconfig.xml" 2>/dev/null
 cp /vendor/etc/powerhint.xml "$OUT/powerhint.xml" 2>/dev/null
+cp -a /sys/fs/pstore "$OUT/pstore" 2>/dev/null
+cat /proc/modules > "$OUT/modules.txt" 2>&1
+cat /proc/vmstat > "$OUT/vmstat-start.txt" 2>&1
+cat /proc/softirqs > "$OUT/softirqs-start.txt" 2>&1
+cat /proc/diskstats > "$OUT/diskstats-start.txt" 2>&1
+cat /proc/net/dev > "$OUT/net-dev-start.txt" 2>&1
+cat /proc/net/softnet_stat > "$OUT/softnet-start.txt" 2>&1
+cat /proc/buddyinfo > "$OUT/buddyinfo-start.txt" 2>&1
+cat /proc/zoneinfo > "$OUT/zoneinfo-start.txt" 2>&1
+cat /proc/slabinfo > "$OUT/slabinfo-start.txt" 2>&1
+cat /proc/pressure/cpu > "$OUT/pressure-cpu-start.txt" 2>&1
+cat /proc/pressure/io > "$OUT/pressure-io-start.txt" 2>&1
+cat /proc/pressure/memory > "$OUT/pressure-memory-start.txt" 2>&1
+cat /sys/kernel/debug/wakeup_sources > "$OUT/wakeup-sources-start.txt" 2>&1
+cat /sys/kernel/debug/suspend_stats > "$OUT/suspend-stats-start.txt" 2>&1
+cat /sys/kernel/debug/clk/clk_summary > "$OUT/clk-summary-start.txt" 2>&1
+cat /sys/kernel/debug/regulator/regulator_summary > "$OUT/regulator-summary-start.txt" 2>&1
+cat /sys/kernel/debug/sched/debug > "$OUT/sched-debug-start.txt" 2>&1
+cat /sys/kernel/debug/sched_features > "$OUT/sched-features.txt" 2>&1
+cat /sys/power/wakeup_count > "$OUT/wakeup-count-start.txt" 2>&1
+cat /sys/power/mem_sleep > "$OUT/mem-sleep.txt" 2>&1
+cat /sys/power/state > "$OUT/power-states.txt" 2>&1
+mount > "$OUT/mounts.txt" 2>&1
+df -k > "$OUT/df.txt" 2>&1
+service list > "$OUT/services.txt" 2>&1
+dumpsys -l > "$OUT/dumpsys-services.txt" 2>&1
+cmd package list packages -3 > "$OUT/user-packages.txt" 2>&1
+find /sys/devices/system/cpu/cpu[0-9]*/cpuidle -maxdepth 2 -type f 2>/dev/null \
+    -print -exec cat {} \; > "$OUT/cpuidle-start.txt" 2>&1
+find /sys/class/devfreq -maxdepth 3 -type f \( -name cur_freq -o -name min_freq -o -name max_freq -o -name governor \) 2>/dev/null \
+    -print -exec cat {} \; > "$OUT/devfreq-start.txt" 2>&1
 
 snapshot dumpsys-battery-start.txt dumpsys battery
+snapshot dumpsys-batterystats-start.txt dumpsys batterystats
 snapshot dumpsys-thermal-start.txt dumpsys thermalservice
 snapshot dumpsys-power-start.txt dumpsys power
+snapshot dumpsys-deviceidle-start.txt dumpsys deviceidle
+snapshot dumpsys-alarm-start.txt dumpsys alarm
+snapshot dumpsys-jobscheduler-start.txt dumpsys jobscheduler
 snapshot dumpsys-cpuinfo-start.txt dumpsys cpuinfo
+snapshot dumpsys-meminfo-start.txt dumpsys meminfo
+snapshot dumpsys-sensorservice-start.txt dumpsys sensorservice
+snapshot dumpsys-display-start.txt dumpsys display
 snapshot dumpsys-activity-processes-start.txt dumpsys activity processes
-snapshot dumpsys-game-start.txt dumpsys activity services com.miui.securitycenter
 
 dmesg > "$OUT/dmesg-start.txt" 2>&1
 logcat -b all -v epoch > "$OUT/logcat-all.txt" 2>&1 &
@@ -175,7 +223,7 @@ PIDS="$PIDS $SAMPLE_PID"
 ) &
 PIDS="$PIDS $!"
 
-echo "Collector running for $DURATION seconds. Open and use the game now."
+echo "System-wide collector running for $DURATION seconds. Use the device normally; no game is required."
 echo "Output directory: $OUT"
 wait "$SAMPLE_PID"
 touch "$STOP"
@@ -188,13 +236,40 @@ dmesg > "$OUT/dmesg-end.txt" 2>&1
 cat /proc/meminfo > "$OUT/meminfo-end.txt" 2>&1
 cat /proc/interrupts > "$OUT/interrupts-end.txt" 2>&1
 cat /proc/stat > "$OUT/proc-stat-end.txt" 2>&1
+cat /proc/vmstat > "$OUT/vmstat-end.txt" 2>&1
+cat /proc/softirqs > "$OUT/softirqs-end.txt" 2>&1
+cat /proc/diskstats > "$OUT/diskstats-end.txt" 2>&1
+cat /proc/net/dev > "$OUT/net-dev-end.txt" 2>&1
+cat /proc/net/softnet_stat > "$OUT/softnet-end.txt" 2>&1
+cat /proc/buddyinfo > "$OUT/buddyinfo-end.txt" 2>&1
+cat /proc/zoneinfo > "$OUT/zoneinfo-end.txt" 2>&1
+cat /proc/slabinfo > "$OUT/slabinfo-end.txt" 2>&1
+cat /proc/pressure/cpu > "$OUT/pressure-cpu-end.txt" 2>&1
+cat /proc/pressure/io > "$OUT/pressure-io-end.txt" 2>&1
+cat /proc/pressure/memory > "$OUT/pressure-memory-end.txt" 2>&1
+cat /sys/kernel/debug/wakeup_sources > "$OUT/wakeup-sources-end.txt" 2>&1
+cat /sys/kernel/debug/suspend_stats > "$OUT/suspend-stats-end.txt" 2>&1
+cat /sys/kernel/debug/clk/clk_summary > "$OUT/clk-summary-end.txt" 2>&1
+cat /sys/kernel/debug/regulator/regulator_summary > "$OUT/regulator-summary-end.txt" 2>&1
+cat /sys/kernel/debug/sched/debug > "$OUT/sched-debug-end.txt" 2>&1
+cat /sys/power/wakeup_count > "$OUT/wakeup-count-end.txt" 2>&1
+find /sys/devices/system/cpu/cpu[0-9]*/cpuidle -maxdepth 2 -type f 2>/dev/null \
+    -print -exec cat {} \; > "$OUT/cpuidle-end.txt" 2>&1
+find /sys/class/devfreq -maxdepth 3 -type f \( -name cur_freq -o -name min_freq -o -name max_freq -o -name governor \) 2>/dev/null \
+    -print -exec cat {} \; > "$OUT/devfreq-end.txt" 2>&1
 ps -A -o USER,PID,PPID,NAME,ARGS > "$OUT/processes-end.txt" 2>&1 || ps -A > "$OUT/processes-end.txt" 2>&1
 snapshot dumpsys-battery-end.txt dumpsys battery
+snapshot dumpsys-batterystats-end.txt dumpsys batterystats
 snapshot dumpsys-thermal-end.txt dumpsys thermalservice
 snapshot dumpsys-power-end.txt dumpsys power
+snapshot dumpsys-deviceidle-end.txt dumpsys deviceidle
+snapshot dumpsys-alarm-end.txt dumpsys alarm
+snapshot dumpsys-jobscheduler-end.txt dumpsys jobscheduler
 snapshot dumpsys-cpuinfo-end.txt dumpsys cpuinfo
+snapshot dumpsys-meminfo-end.txt dumpsys meminfo
+snapshot dumpsys-sensorservice-end.txt dumpsys sensorservice
+snapshot dumpsys-display-end.txt dumpsys display
 snapshot dumpsys-activity-processes-end.txt dumpsys activity processes
-snapshot dumpsys-game-end.txt dumpsys activity services com.miui.securitycenter
 
 awk -F, '
 NR == 1 { next }
