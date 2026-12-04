@@ -117,7 +117,10 @@ obj-$(CONFIG_HAS_IOMEM) += memremap.o
 $(obj)/configs.o: $(obj)/config_data.h
 
 targets += config_data.gz
-$(obj)/config_data.gz: arch/arm64/configs/vendor/surya-stock_defconfig FORCE
+# Embed the final configuration used by this build.  Using a named defconfig
+# here makes /proc/config.gz lie as soon as olddefconfig, a variant (such as
+# KernelSU), or a command-line override changes $(KCONFIG_CONFIG).
+$(obj)/config_data.gz: $(KCONFIG_CONFIG) FORCE
 	$(call if_changed,gzip)
 
       filechk_ikconfiggz = (echo "static const char kernel_config_data[] __used = MAGIC_START"; cat $< | scripts/basic/bin2c; echo "MAGIC_END;")

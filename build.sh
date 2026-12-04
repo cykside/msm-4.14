@@ -213,6 +213,31 @@ SECONDS=0
 "${MAKE[@]}" headers_install &>/dev/null
 BUILD_TIME=$SECONDS
 
+# /proc/config.gz is part of the release's provenance.  Refuse to package a
+# kernel if the generated IKCONFIG payload differs from the final .config.
+if [ ! -f out/kernel/config_data.gz ]; then
+	printf "\nMissing embedded kernel configuration, aborting.\n"
+	exit 1
+fi
+if ! gzip -cd out/kernel/config_data.gz | cmp -s - out/.config; then
+	printf "\nEmbedded /proc/config.gz does not match final out/.config, aborting.\n"
+	exit 1
+fi
+if ! grep -qx 'CONFIG_UCLAMP_TASK=y' out/.config || \
+	! grep -qx 'CONFIG_UCLAMP_TASK_GROUP=y' out/.config; then
+	printf "\nFinal configuration is missing required UCLAMP support, aborting.\n"
+	exit 1
+fi
+if [[ $KSU == "true" ]]; then
+	if ! grep -qx 'CONFIG_KSU=y' out/.config; then
+		printf "\nKernelSU build lost CONFIG_KSU, aborting.\n"
+		exit 1
+	fi
+elif grep -qx 'CONFIG_KSU=y' out/.config; then
+	printf "\nStandard build unexpectedly contains CONFIG_KSU, aborting.\n"
+	exit 1
+fi
+
 kernel="out/arch/arm64/boot/Image.gz"
 dtb="out/arch/arm64/boot/dtb.img"
 dtbo="out/arch/arm64/boot/dtbo.img"

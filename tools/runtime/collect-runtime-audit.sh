@@ -25,29 +25,41 @@ mkdir -p "$OUT" || exit 1
 P0=/sys/devices/system/cpu/cpufreq/policy0
 P6=/sys/devices/system/cpu/cpufreq/policy6
 MSM=/sys/module/msm_performance/parameters/cpu_min_freq
+MSM_OWNER=/sys/module/msm_performance/parameters/cpu_min_freq_requester
 GPU=/sys/class/kgsl/kgsl-3d0
 DEVFREQ=$GPU/devfreq
 BAT=/sys/class/power_supply/battery
 STOP="$OUT/.stop"
 PIDS=""
 
-read_node() {
+# rn PATH: set RN to the single-line scalar at PATH, CSV-safe (commas and
+# spaces become underscores), or NA. rc CPU RAW: set RC to the CPU's entry in
+# the raw "cpu:khz ..." msm_performance request, or NA. Both are builtin-only so
+# the sampler does not fork per field.
+rn() {
+    RN=NA
     if [ -r "$1" ]; then
-        cat "$1" 2>/dev/null | tr '\n, ' '___'
-    else
-        printf 'NA'
+        # read returns nonzero on a final line without newline but still sets RN.
+        IFS= read -r RN < "$1" 2>/dev/null
+        RN="${RN//,/_}"
+        RN="${RN// /_}"
+        [ -n "$RN" ] || RN=NA
     fi
 }
 
-request_for_cpu() {
-    cpu="$1"
-    raw="$2"
-    printf '%s\n' "$raw" | awk -v cpu="$cpu" '{
-        for (i = 1; i <= NF; i++) {
-            split($i, a, ":")
-            if (a[1] == cpu) { print a[2]; exit }
-        }
-    }'
+rc() {
+    RC=NA
+    for _tok in $2; do
+        case $_tok in
+            "$1":*) RC=${_tok#*:}; return 0 ;;
+        esac
+    done
+}
+
+# read_node PATH: command-substitution form for low-rate call sites.
+read_node() {
+    rn "$1"
+    printf '%s' "$RN"
 }
 
 snapshot() {
@@ -77,10 +89,11 @@ Device: $(getprop ro.product.device 2>/dev/null)
 Build: $(getprop ro.build.fingerprint 2>/dev/null)
 Kernel: $(uname -a)
 
-telemetry.csv is sampled four times per second. It records both cpufreq policy
-limits and the raw msm_performance request, so a request above a thermal ceiling
-can be distinguished from an effective policy floor. No game or application is
-required; use the device normally during the capture.
+telemetry.csv targets four samples per second and records its actual monotonic
+uptime on every row. It records cpufreq policy limits, the raw msm_performance
+request, and (when supported by the kernel) the last writer identity. Note that
+vendor thermal limits may use a control path not reflected by scaling_max_freq.
+No game or application is required; use the device normally during the capture.
 EOF
 
 # Static state before the workload.
@@ -92,6 +105,16 @@ cat /proc/interrupts > "$OUT/interrupts-start.txt" 2>&1
 cat /proc/stat > "$OUT/proc-stat-start.txt" 2>&1
 cat /sys/devices/system/cpu/online > "$OUT/cpu-online-start.txt" 2>&1
 cat /proc/config.gz > "$OUT/config.gz" 2>/dev/null
+{
+    echo "# Embedded config identity and independently observable runtime features"
+    sha256sum "$OUT/config.gz" 2>&1
+    echo "# Selected embedded symbols"
+    gzip -cd "$OUT/config.gz" 2>/dev/null | grep -E '^(CONFIG_(KSU|UCLAMP_TASK|UCLAMP_TASK_GROUP|SCHED_WALT|LOCALVERSION)=|# CONFIG_(KSU|UCLAMP_TASK|UCLAMP_TASK_GROUP|SCHED_WALT) is not set)'
+    echo "# Runtime UCLAMP interface"
+    ls -l /dev/cpuctl/top-app/cpu.uclamp.* 2>&1
+    echo "# Runtime KernelSU evidence"
+    grep -i KernelSU /proc/version /sys/kernel/ksu/version 2>&1
+} > "$OUT/config-provenance.txt"
 find /sys/class/thermal -maxdepth 2 -type f \( -name type -o -name temp -o -name cur_state -o -name max_state \) \
     -print -exec cat {} \; > "$OUT/thermal-sysfs-start.txt" 2>&1
 find /sys/devices/system/cpu/cpufreq -maxdepth 2 -type f \
@@ -134,6 +157,23 @@ cat /sys/kernel/debug/sched_features > "$OUT/sched-features.txt" 2>&1
 cat /sys/power/wakeup_count > "$OUT/wakeup-count-start.txt" 2>&1
 cat /sys/power/mem_sleep > "$OUT/mem-sleep.txt" 2>&1
 cat /sys/power/state > "$OUT/power-states.txt" 2>&1
+{
+    for node in /sys/module/lpm_levels/parameters/sleep_disabled \
+        /sys/module/msm_pm/parameters/sleep_disabled \
+        /sys/power/sleep_disabled; do
+        [ -e "$node" ] || continue
+        echo "$node"
+        cat "$node"
+    done
+} > "$OUT/sleep-disabled-runtime.txt" 2>&1
+{
+    for dir in /sys/module/msm_thermal/parameters \
+        /sys/class/thermal/thermal_message \
+        /sys/devices/virtual/thermal/thermal_message; do
+        [ -d "$dir" ] || continue
+        find "$dir" -maxdepth 1 -type f -print -exec cat {} \;
+    done
+} > "$OUT/vendor-thermal-controls-start.txt" 2>&1
 mount > "$OUT/mounts.txt" 2>&1
 df -k > "$OUT/df.txt" 2>&1
 service list > "$OUT/services.txt" 2>&1
@@ -161,7 +201,9 @@ dmesg > "$OUT/dmesg-start.txt" 2>&1
 logcat -b all -v epoch > "$OUT/logcat-all.txt" 2>&1 &
 PIDS="$PIDS $!"
 
-# High-rate synchronized CPU/perf/GPU/power telemetry.
+# High-rate synchronized CPU/perf/GPU/power telemetry. Every field is read with
+# shell builtins (rn/rc/read) so the loop forks almost nothing per sample; the
+# column layout is fixed because SUMMARY.txt indexes it by position.
 (
     echo 'epoch,uptime,p0_min,p0_max,p0_cur,p0_hwmin,p0_hwmax,p6_min,p6_max,p6_cur,p6_hwmin,p6_hwmax,req_cpu0,req_cpu6,gpu_cur,gpu_min,gpu_max,gpu_busy,gpu_total,batt_temp,batt_current,batt_voltage,batt_capacity,batt_status,cpu_online,load1,mem_available_kb,topapp_min,topapp_max,topapp_ls,topapp_boosted' > "$OUT/telemetry.csv"
     start="$(date +%s)"
@@ -169,27 +211,65 @@ PIDS="$PIDS $!"
     while [ ! -e "$STOP" ]; do
         now="$(date +%s)"
         [ $((now - start)) -ge "$DURATION" ] && break
-        up="$(awk '{print $1}' /proc/uptime 2>/dev/null)"
-        req="$(cat "$MSM" 2>/dev/null)"
-        req0="$(request_for_cpu 0 "$req")"; [ -n "$req0" ] || req0=NA
-        req6="$(request_for_cpu 6 "$req")"; [ -n "$req6" ] || req6=NA
+        up=NA
+        read -r up _ < /proc/uptime 2>/dev/null
+        [ -n "$up" ] || up=NA
+        req=NA
+        IFS= read -r req < "$MSM" 2>/dev/null
+        [ -n "$req" ] || req=NA
+        rc 0 "$req"; req0=$RC
+        rc 6 "$req"; req6=$RC
         if [ "$req" != "$old_req" ]; then
-            printf '%s\t%s\t%s\n' "$now" "$up" "$req" >> "$OUT/msm-request-events.txt"
-            old_req="$req"
+            owner=NA
+            IFS= read -r owner < "$MSM_OWNER" 2>/dev/null
+            [ -n "$owner" ] || owner=NA
+            printf '%s\t%s\t%s\t%s\n' "$now" "$up" "$owner" "$req" >> "$OUT/msm-request-events.txt"
+            old_req=$req
         fi
-        set -- $(cat "$GPU/gpubusy" 2>/dev/null)
-        busy="${1:-NA}"; total="${2:-NA}"
-        load1="$(awk '{print $1}' /proc/loadavg 2>/dev/null)"
-        memavail="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)"
+        busy=NA; total=NA
+        if [ -r "$GPU/gpubusy" ]; then
+            read -r busy total < "$GPU/gpubusy" 2>/dev/null
+            [ -n "$busy" ] || busy=NA
+            [ -n "$total" ] || total=NA
+        fi
+        load1=NA
+        read -r load1 _ < /proc/loadavg 2>/dev/null
+        [ -n "$load1" ] || load1=NA
+        memavail=NA
+        while IFS=': ' read -r k v _; do
+            if [ "$k" = MemAvailable ]; then memavail=$v; break; fi
+        done < /proc/meminfo
+        rn "$P0/scaling_min_freq";  p0min=$RN
+        rn "$P0/scaling_max_freq";  p0max=$RN
+        rn "$P0/scaling_cur_freq";  p0cur=$RN
+        rn "$P0/cpuinfo_min_freq";  p0hwmin=$RN
+        rn "$P0/cpuinfo_max_freq";  p0hwmax=$RN
+        rn "$P6/scaling_min_freq";  p6min=$RN
+        rn "$P6/scaling_max_freq";  p6max=$RN
+        rn "$P6/scaling_cur_freq";  p6cur=$RN
+        rn "$P6/cpuinfo_min_freq";  p6hwmin=$RN
+        rn "$P6/cpuinfo_max_freq";  p6hwmax=$RN
+        rn "$DEVFREQ/cur_freq";     gpucur=$RN
+        rn "$DEVFREQ/min_freq";     gpumin=$RN
+        rn "$DEVFREQ/max_freq";     gpumax=$RN
+        rn "$BAT/temp";             btemp=$RN
+        rn "$BAT/current_now";      bcur=$RN
+        rn "$BAT/voltage_now";      bvolt=$RN
+        rn "$BAT/capacity";         bcap=$RN
+        rn "$BAT/status";           bstat=$RN
+        rn /sys/devices/system/cpu/online; online=$RN
+        rn /dev/cpuctl/top-app/cpu.uclamp.min;              tamin=$RN
+        rn /dev/cpuctl/top-app/cpu.uclamp.max;              tamax=$RN
+        rn /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive; tals=$RN
+        rn /dev/cpuctl/top-app/cpu.uclamp.boosted;          tab=$RN
         printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
             "$now" "$up" \
-            "$(read_node "$P0/scaling_min_freq")" "$(read_node "$P0/scaling_max_freq")" "$(read_node "$P0/scaling_cur_freq")" "$(read_node "$P0/cpuinfo_min_freq")" "$(read_node "$P0/cpuinfo_max_freq")" \
-            "$(read_node "$P6/scaling_min_freq")" "$(read_node "$P6/scaling_max_freq")" "$(read_node "$P6/scaling_cur_freq")" "$(read_node "$P6/cpuinfo_min_freq")" "$(read_node "$P6/cpuinfo_max_freq")" \
-            "$req0" "$req6" "$(read_node "$DEVFREQ/cur_freq")" "$(read_node "$DEVFREQ/min_freq")" "$(read_node "$DEVFREQ/max_freq")" "$busy" "$total" \
-            "$(read_node "$BAT/temp")" "$(read_node "$BAT/current_now")" "$(read_node "$BAT/voltage_now")" "$(read_node "$BAT/capacity")" "$(read_node "$BAT/status")" \
-            "$(read_node /sys/devices/system/cpu/online)" "${load1:-NA}" "${memavail:-NA}" \
-            "$(read_node /dev/cpuctl/top-app/cpu.uclamp.min)" "$(read_node /dev/cpuctl/top-app/cpu.uclamp.max)" \
-            "$(read_node /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive)" "$(read_node /dev/cpuctl/top-app/cpu.uclamp.boosted)" \
+            "$p0min" "$p0max" "$p0cur" "$p0hwmin" "$p0hwmax" \
+            "$p6min" "$p6max" "$p6cur" "$p6hwmin" "$p6hwmax" \
+            "$req0" "$req6" "$gpucur" "$gpumin" "$gpumax" "$busy" "$total" \
+            "$btemp" "$bcur" "$bvolt" "$bcap" "$bstat" \
+            "$online" "${load1:-NA}" "${memavail:-NA}" \
+            "$tamin" "$tamax" "$tals" "$tab" \
             >> "$OUT/telemetry.csv"
         sleep 0.25
     done
@@ -205,7 +285,9 @@ PIDS="$PIDS $SAMPLE_PID"
     while [ ! -e "$STOP" ]; do
         now="$(date +%s)"
         [ $((now - start)) -ge "$DURATION" ] && break
-        up="$(awk '{print $1}' /proc/uptime 2>/dev/null)"
+        up=NA
+        read -r up _ < /proc/uptime 2>/dev/null
+        [ -n "$up" ] || up=NA
         for zone in /sys/class/thermal/thermal_zone*; do
             [ -d "$zone" ] || continue
             printf '%s,%s,%s,%s,%s\n' "$now" "$up" "${zone##*thermal_zone}" \
@@ -253,6 +335,14 @@ cat /sys/kernel/debug/clk/clk_summary > "$OUT/clk-summary-end.txt" 2>&1
 cat /sys/kernel/debug/regulator/regulator_summary > "$OUT/regulator-summary-end.txt" 2>&1
 cat /sys/kernel/debug/sched/debug > "$OUT/sched-debug-end.txt" 2>&1
 cat /sys/power/wakeup_count > "$OUT/wakeup-count-end.txt" 2>&1
+{
+    for dir in /sys/module/msm_thermal/parameters \
+        /sys/class/thermal/thermal_message \
+        /sys/devices/virtual/thermal/thermal_message; do
+        [ -d "$dir" ] || continue
+        find "$dir" -maxdepth 1 -type f -print -exec cat {} \;
+    done
+} > "$OUT/vendor-thermal-controls-end.txt" 2>&1
 find /sys/devices/system/cpu/cpu[0-9]*/cpuidle -maxdepth 2 -type f 2>/dev/null \
     -print -exec cat {} \; > "$OUT/cpuidle-end.txt" 2>&1
 find /sys/class/devfreq -maxdepth 3 -type f \( -name cur_freq -o -name min_freq -o -name max_freq -o -name governor \) 2>/dev/null \

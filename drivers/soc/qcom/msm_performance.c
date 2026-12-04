@@ -26,6 +26,9 @@
 #include <linux/input.h>
 #include <linux/kthread.h>
 #include <linux/sched/core_ctl.h>
+#include <linux/cred.h>
+#include <linux/timekeeping.h>
+#include <linux/string.h>
 
 /*
  * Sched will provide the data for every 20ms window,
@@ -52,39 +55,84 @@ static struct task_struct *events_notify_thread;
 static unsigned int aggr_big_nr;
 static unsigned int aggr_top_load;
 
+struct perf_requester {
+	u64 boottime_ns;
+	u32 sequence;
+	pid_t pid;
+	pid_t tgid;
+	uid_t uid;
+	char comm[TASK_COMM_LEN];
+};
+
+static DEFINE_SPINLOCK(requester_lock);
+static struct perf_requester last_requester;
+
+static void record_requester(void)
+{
+	struct perf_requester requester;
+	unsigned long flags;
+
+	requester.boottime_ns = ktime_get_boottime_ns();
+	requester.pid = task_pid_nr(current);
+	requester.tgid = task_tgid_nr(current);
+	requester.uid = __kuid_val(current_uid());
+	get_task_comm(requester.comm, current);
+
+	spin_lock_irqsave(&requester_lock, flags);
+	requester.sequence = last_requester.sequence + 1;
+	last_requester = requester;
+	spin_unlock_irqrestore(&requester_lock, flags);
+}
+
 /*******************************sysfs start************************************/
 static int set_cpu_min_freq(const char *buf, const struct kernel_param *kp)
 {
-	int i, j, ntokens = 0;
+	char *input, *cursor, *token;
+	char trailing;
+	int i, j, ret = 0, nr_requests = 0;
 	unsigned int val, cpu;
-	const char *cp = buf;
+	unsigned int *requested;
 	struct cpu_status *i_cpu_stats;
 	struct cpufreq_policy policy;
-	cpumask_var_t limit_mask;
+	cpumask_t limit_mask;
 
-	while ((cp = strpbrk(cp + 1, " :")))
-		ntokens++;
+	input = kstrdup(buf, GFP_KERNEL);
+	if (!input)
+		return -ENOMEM;
 
-	/* CPU:value pair */
-	if (!(ntokens % 2))
-		return -EINVAL;
-
-	cp = buf;
-	cpumask_clear(limit_mask);
-	for (i = 0; i < ntokens; i += 2) {
-		if (sscanf(cp, "%u:%u", &cpu, &val) != 2)
-			return -EINVAL;
-		if (cpu > (num_present_cpus() - 1))
-			return -EINVAL;
-
-		i_cpu_stats = &per_cpu(cpu_stats, cpu);
-
-		i_cpu_stats->min = val;
-		cpumask_set_cpu(cpu, limit_mask);
-
-		cp = strnchr(cp, strlen(cp), ' ');
-		cp++;
+	requested = kcalloc(nr_cpu_ids, sizeof(*requested), GFP_KERNEL);
+	if (!requested) {
+		kfree(input);
+		return -ENOMEM;
 	}
+
+	cpumask_clear(&limit_mask);
+	cursor = input;
+	while ((token = strsep(&cursor, " \t\n")) != NULL) {
+		token = strim(token);
+		if (!*token)
+			continue;
+
+		/* Reject malformed or partially parsed CPU:value tokens. */
+		if (sscanf(token, "%u:%u%c", &cpu, &val, &trailing) != 2 ||
+		    cpu >= nr_cpu_ids || !cpu_present(cpu)) {
+			ret = -EINVAL;
+			goto out;
+		}
+
+		requested[cpu] = val;
+		cpumask_set_cpu(cpu, &limit_mask);
+		nr_requests++;
+	}
+
+	if (!nr_requests) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	/* Commit only after validating the complete request. */
+	for_each_cpu(i, &limit_mask)
+		per_cpu(cpu_stats, i).min = requested[i];
 
 	/*
 	 * Since on synchronous systems policy is shared amongst multiple
@@ -94,7 +142,7 @@ static int set_cpu_min_freq(const char *buf, const struct kernel_param *kp)
 	 * in the cluster
 	 */
 	get_online_cpus();
-	for_each_cpu(i, limit_mask) {
+	for_each_cpu(i, &limit_mask) {
 		i_cpu_stats = &per_cpu(cpu_stats, i);
 
 		if (cpufreq_get_policy(&policy, i))
@@ -104,11 +152,15 @@ static int set_cpu_min_freq(const char *buf, const struct kernel_param *kp)
 			cpufreq_update_policy(i);
 
 		for_each_cpu(j, policy.related_cpus)
-			cpumask_clear_cpu(j, limit_mask);
+			cpumask_clear_cpu(j, &limit_mask);
 	}
 	put_online_cpus();
 
-	return 0;
+	record_requester();
+out:
+	kfree(requested);
+	kfree(input);
+	return ret;
 }
 
 static int get_cpu_min_freq(char *buf, const struct kernel_param *kp)
@@ -128,6 +180,28 @@ static const struct kernel_param_ops param_ops_cpu_min_freq = {
 	.get = get_cpu_min_freq,
 };
 module_param_cb(cpu_min_freq, &param_ops_cpu_min_freq, NULL, 0644);
+
+static int get_cpu_min_freq_requester(char *buf, const struct kernel_param *kp)
+{
+	struct perf_requester requester;
+	unsigned long flags;
+
+	spin_lock_irqsave(&requester_lock, flags);
+	requester = last_requester;
+	spin_unlock_irqrestore(&requester_lock, flags);
+
+	return scnprintf(buf, PAGE_SIZE,
+		"sequence=%u boottime_ns=%llu pid=%d tgid=%d uid=%u comm=%s\n",
+		requester.sequence, requester.boottime_ns, requester.pid,
+		requester.tgid, requester.uid,
+		requester.sequence ? requester.comm : "none");
+}
+
+static const struct kernel_param_ops param_ops_cpu_min_freq_requester = {
+	.get = get_cpu_min_freq_requester,
+};
+module_param_cb(cpu_min_freq_requester,
+	&param_ops_cpu_min_freq_requester, NULL, 0444);
 
 static int set_cpu_max_freq(const char *buf, const struct kernel_param *kp)
 {
